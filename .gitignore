@@ -6,3 +6,4 @@ runs/*/samples/
 cookbook/
 data/*.jsonl
 runs/smoke/
+data/statement/*.jsonl
