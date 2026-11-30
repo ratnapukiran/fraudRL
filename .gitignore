@@ -7,3 +7,4 @@ cookbook/
 data/*.jsonl
 runs/smoke/
 data/statement/*.jsonl
+runs/full/
