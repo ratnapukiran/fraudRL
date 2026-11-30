@@ -25,9 +25,11 @@ from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fraudrl.dataset import read_jsonl  # noqa: E402
-from fraudrl.grader import grade  # noqa: E402
+from fraudrl.grader import grade, grade_statement  # noqa: E402
+from reasoning import with_reasoning  # noqa: E402
 from training.recipes.async_rl_loop import RolloutFn, RolloutSetup  # noqa: E402
 from training.recipes.experiment import async_rl_loop_serverless  # noqa: E402
 from training.recipes.experiment.async_rl_loop_serverless import Config  # noqa: E402
@@ -45,13 +47,14 @@ _HELDOUT_IDS: set[str] = set()
 _SAMPLES_LOG = None
 
 
-def make_rollout_fn(setup: RolloutSetup, *, renderer_name: str = "") -> RolloutFn:
+def make_rollout_fn(setup: RolloutSetup, *, renderer_name: str = "", reasoning: str = "",
+                    budget_hint: int = 0) -> RolloutFn:
     renderer = build_renderer(setup.tokenizer, setup.tokenizer_id, renderer_name, load_image_processor=False)
     sampler = setup.sampler
 
     async def reward(row: dict, message, _parse_success: bool) -> float:
         text = get_text_content(message)
-        g = grade(text, row["answer"])
+        g = (grade_statement if row.get("task") == "statement" else grade)(text, row["answer"])
         if row["id"] in _HELDOUT_IDS:
             _HELDOUT_GRADES[row["id"]].append({**g, "difficulty": row["difficulty"],
                                                "answer": row["answer"], "completion": text})
@@ -62,7 +65,8 @@ def make_rollout_fn(setup: RolloutSetup, *, renderer_name: str = "") -> RolloutF
             row,
             renderer=renderer,
             sample_with_prompt_tokens=sampler.sample_with_prompt_tokens,
-            message_builder=lambda r: prepare_sampling_messages(r["messages"]),
+            message_builder=lambda r: prepare_sampling_messages(
+                with_reasoning(r["messages"], reasoning, budget_hint)),
             reward_fn=reward,
             sample_kwargs=setup.sample_kwargs,
             tokenizer=setup.tokenizer,
@@ -80,20 +84,16 @@ def heldout_metrics(rows, runs) -> dict[str, float]:
     by_diff = defaultdict(list)
     for g in grades:
         by_diff[g["difficulty"]].append(g["reward"])
-    fraud = [g for g in grades if g["answer"]["decision"] == "REJECT"]
-    clean = [g for g in grades if g["answer"]["decision"] == "APPROVE"]
     metrics = {
         "eval/reward": sum(g["reward"] for g in grades) / expected if expected else 0.0,
-        "eval/decision_acc": sum(g["decision_correct"] for g in grades) / n,
-        "eval/flag_f1": sum(g["flag_f1"] for g in grades) / n,
         "eval/perfect": sum(g["reward"] == 1.0 for g in grades) / n,
         "eval/unparseable": sum(g["hard_fail"] == "unparseable" for g in grades) / n,
-        "eval/approved_fraud_rate": (sum(g["hard_fail"] == "approved_fraud" for g in fraud) / len(fraud))
-        if fraud else 0.0,
-        "eval/clean_flagged_rate": (sum(g["pred"] is not None and g["pred"]["decision"] != "APPROVE"
-                                        for g in clean) / len(clean)) if clean else 0.0,
+        "eval/mean_completion_chars": sum(len(g["completion"]) for g in grades) / n,
         "eval/samples": len(grades),
     }
+    for key in ("decision_correct", "flag_f1", "precision", "recall"):
+        if grades and key in grades[0]:
+            metrics[f"eval/{key}"] = sum(float(g[key]) for g in grades) / n
     for d, rs in by_diff.items():
         metrics[f"eval/reward_{d}"] = sum(rs) / len(rs)
     if _SAMPLES_LOG:
@@ -119,6 +119,8 @@ def parse_args(argv=None):
     p.add_argument("--max-completion-tokens", type=int, default=2048)
     p.add_argument("--max-seq-len", type=int, default=8192)
     p.add_argument("--temperature", type=float, default=1.0)
+    p.add_argument("--reasoning", default="low", help="Muse reasoning strength named in the system prompt")
+    p.add_argument("--budget-hint", type=int, default=0, help="tell the model its token budget (0: no notice)")
     p.add_argument("--learning-rate", type=float, default=1e-4)
     p.add_argument("--lora-rank", type=int, default=16)
     p.add_argument("--lora-alpha", type=int, default=32)
@@ -173,7 +175,8 @@ def main(argv=None):
         progress.evaluation_samples = len(held_out) * args.eval_samples_per_row
         result = async_rl_loop_serverless.main(
             config,
-            rollout_fn_factory=functools.partial(make_rollout_fn, renderer_name=args.renderer_name),
+            rollout_fn_factory=functools.partial(make_rollout_fn, renderer_name=args.renderer_name,
+                                                 reasoning=args.reasoning, budget_hint=args.budget_hint),
             dynamic_filter_fn=has_reward_variance,
             evaluation_fn=evaluation_fn,
             evaluation_interval=args.evaluation_interval,

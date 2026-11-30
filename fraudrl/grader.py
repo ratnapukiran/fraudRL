@@ -74,3 +74,43 @@ def grade(completion: str, answer) -> dict:
 
 def score(completion: str, answer) -> float:
     return grade(completion, answer)["reward"]
+
+
+# ---------------------------------------------------------------------------
+# Statement audit
+# ---------------------------------------------------------------------------
+
+def parse_findings(completion: str) -> set | None:
+    """Return the set of (txn_id, flag) pairs from the last JSON object with "findings", or None."""
+    text = _THINK.sub("", completion or "")
+    last = None
+    for obj in _json_objects(text):
+        if "findings" in obj:
+            last = obj
+    if last is None or not isinstance(last["findings"], list):
+        return None
+    pairs = set()
+    for item in last["findings"]:
+        if not isinstance(item, dict) or not isinstance(item.get("flags", []), list):
+            return None
+        tid = str(item.get("txn_id", "")).strip().upper()
+        for f in item.get("flags", []):
+            pairs.add((tid, str(f).strip().upper()))
+    return pairs
+
+
+def grade_statement(completion: str, answer) -> dict:
+    """reward = F1 over (txn_id, flag) pairs; 0 if unparseable. A clean statement answered clean scores 1."""
+    if isinstance(answer, str):
+        answer = json.loads(answer)
+    gold = {(t, f) for t, f in answer["findings"]}
+    pred = parse_findings(completion)
+    if pred is None:
+        return {"reward": 0.0, "valid": False, "precision": 0.0, "recall": 0.0, "hard_fail": "unparseable",
+                "missed": sorted(gold), "extra": [], "pred": None}
+    tp = len(pred & gold)
+    precision = tp / len(pred) if pred else (1.0 if not gold else 0.0)
+    recall = tp / len(gold) if gold else (1.0 if not pred else 0.0)
+    f1 = 0.0 if precision + recall == 0 else 2 * precision * recall / (precision + recall)
+    return {"reward": round(f1, 6), "valid": True, "precision": precision, "recall": recall, "hard_fail": None,
+            "missed": sorted(gold - pred), "extra": sorted(pred - gold), "pred": sorted(pred)}

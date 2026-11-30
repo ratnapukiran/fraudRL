@@ -16,7 +16,7 @@ def cmd_build(args):
     for split, n in (("train", args.train), ("validation", args.validation), ("test", args.test)):
         if n:
             path = os.path.join(args.out, f"{split}.jsonl")
-            write_jsonl(build(split, n), path)
+            write_jsonl(build(split, n, task=args.task), path)
             print(f"wrote {n} rows to {path}")
 
 
@@ -48,6 +48,7 @@ def main(argv=None):
     b.add_argument("--validation", type=int, default=200)
     b.add_argument("--test", type=int, default=300)
     b.add_argument("--out", default="data")
+    b.add_argument("--task", choices=["transaction", "statement"], default="transaction")
     b.set_defaults(func=cmd_build)
     s = sub.add_parser("show")
     s.add_argument("--seed", type=int, default=7)

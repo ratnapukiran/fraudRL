@@ -29,8 +29,11 @@ def make_row(seed: int, split: str = "train", difficulty: str | None = None) -> 
     }
 
 
-def build(split: str, n: int, difficulty: str | None = None):
+def build(split: str, n: int, difficulty: str | None = None, task: str = "transaction"):
     start = SPLIT_SEEDS[split]
+    if task == "statement":
+        from .statement import make_statement_row
+        return [make_statement_row(start + i, split, difficulty) for i in range(n)]
     return [make_row(start + i, split, difficulty) for i in range(n)]
 
 

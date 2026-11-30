@@ -53,3 +53,16 @@ def test_hard_fail_and_parsing():
     # unknown flag names cost the format point
     g = grade('{"decision": "REJECT", "flags": ["DUPLICATE_RECEIPT", "FRAUD"]}', json.dumps(reject))
     assert g["reward"] == pytest.approx(0.5 + 0.4 * (2 / 3) + 0.0)
+
+
+def test_statement_reference_scores_one_and_shortcuts_low():
+    from fraudrl.grader import grade_statement
+    from fraudrl.statement import make_statement_row
+
+    rows = [make_statement_row(i) for i in range(200)]
+    for r in rows:
+        ref = json.dumps({"findings": [{"txn_id": t, "flags": [f]} for t, f in r["answer"]["findings"]]})
+        assert grade_statement(ref, r["answer"])["reward"] == 1.0
+    empty = sum(grade_statement('{"findings": []}', r["answer"])["reward"] for r in rows) / len(rows)
+    assert empty < 0.15
+    assert grade_statement("no json", rows[0]["answer"])["reward"] == 0.0
