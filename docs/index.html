@@ -58,7 +58,8 @@
 <main>
   <h1>fraudRL</h1>
   <p class="lede">A verifiable reinforcement-learning environment for <strong>business spend fraud review</strong>,
-    and a GRPO run that teaches a model to apply a written spend policy the way an auditor does.</p>
+    and a 35-minute GRPO run that taught Muse Glimmer 30B to audit card statements with
+    <strong>5.3× fewer tokens</strong>. Under a fixed budget, held-out F1 rose from 0.05 to 0.954.</p>
   <div class="tags">
     <span class="tag">RL with verifiable rewards</span><span class="tag">GRPO + LoRA</span>
     <span class="tag">Muse Glimmer 30B</span><span class="tag">Fireworks Serverless Training</span>
@@ -116,26 +117,88 @@
     <div class="bar best"><span>reference solver</span><div class="track"><div class="fill" style="width:100%"></div></div><span>1.000</span></div>
   </div>
 
-  <h2>RL run</h2>
-  <div class="status">
-    <p><strong>In progress.</strong> GRPO with LoRA on Muse Glimmer 30B via Fireworks Serverless Training. Each step
-      takes a batch of training cases and samples 8 completions per case. The grader above is the reward, and
-      advantages are computed relative to the other completions in the same group.</p>
-    <p style="margin:0">This section will report base vs trained reward on the held-out test split: results by
-      difficulty and by flag, how often fraud is approved, and how often clean transactions are flagged.</p>
+  <h2>Raising the bar: statement audits</h2>
+  <p>One transaction at a time was too easy for a 30B reasoning model: Muse Glimmer 30B scored 0.989 on hard cases
+    even at low reasoning strength. So the RL task is a <strong>whole monthly card statement</strong> of 8–30
+    transactions. It comes with prior-period history, a vendor master, an employee directory and several approvers.
+    A line's history is everything listed before it, so duplicates and split purchases can sit anywhere on the
+    statement. The model lists every <code>(txn_id, flag)</code> finding, and the reward is F1 against the reference
+    findings.</p>
+  <p>Without a token limit the base model still scores 0.992, but it spends <strong>3,642 tokens per statement</strong>,
+    nearly all of it hidden reasoning. The RL run targets that cost: give the model a 2,048-token budget, stated in
+    the prompt, and score a reply cut off before its JSON as 0.</p>
+
+  <h2>RL result</h2>
+  <div class="grid">
+    <div class="card"><h3 style="font-size:1.9rem;margin:0">0.05 → 0.954</h3><p>held-out F1 under a 2,048-token
+      budget, on 100 test statements</p></div>
+    <div class="card"><h3 style="font-size:1.9rem;margin:0">5.3× fewer</h3><p>tokens per statement than the
+      unbudgeted base model (686 vs 3,642), keeping 96% of its F1</p></div>
+    <div class="card"><h3 style="font-size:1.9rem;margin:0">35 min</h3><p>11 GRPO steps, LoRA rank 16, on Fireworks
+      Serverless Training</p></div>
   </div>
+
+  <p style="margin-top:18px">Held-out results on 100 test statements of all difficulties, at temperature 0.</p>
+  <div class="table-wrap"><table>
+    <tr><th>Model</th><th>Budget</th><th class="num">F1</th><th class="num">Precision</th><th class="num">Recall</th>
+      <th class="num">Cut off</th><th class="num">Tokens</th></tr>
+    <tr><td>Base</td><td>2,048</td><td class="num">0.050</td><td class="num">0.050</td><td class="num">0.050</td>
+      <td class="num">95%</td><td class="num">2,037</td></tr>
+    <tr><td><strong>RL-trained</strong></td><td>2,048</td><td class="num"><strong>0.954</strong></td><td class="num">0.988</td>
+      <td class="num">0.932</td><td class="num">0%</td><td class="num"><strong>686</strong></td></tr>
+    <tr><td>Base</td><td>none</td><td class="num">0.992</td><td class="num">0.997</td><td class="num">0.989</td>
+      <td class="num">0%</td><td class="num">3,642</td></tr>
+  </table></div>
+
+  <h2>How it learned</h2>
+  <p>Training used 80 easy and medium statements, with 4 statements × 8 completions per step. Groups whose
+    completions all scored the same were skipped. Reasoning length first collapsed, cut too deep around step 6
+    (reward dipped), then recovered to about 480 tokens as reward climbed to 0.98. Hard statements of 22–30
+    transactions, never seen in training, reached F1 0.958.</p>
+  <figure style="margin:0">
+    <svg viewBox="0 0 640 260" role="img" aria-label="Tokens per completion and training reward by step"
+         style="width:100%;height:auto;background:var(--card);border:1px solid var(--line);border-radius:10px">
+      <g font-size="11" fill="var(--muted)">
+        <line x1="50" y1="220" x2="600" y2="220" stroke="var(--line)"/>
+        <line x1="50" y1="30" x2="50" y2="220" stroke="var(--line)"/>
+        <line x1="600" y1="30" x2="600" y2="220" stroke="var(--line)"/>
+        <text x="44" y="224" text-anchor="end">0</text><text x="44" y="129" text-anchor="end">1,000</text>
+        <text x="44" y="34" text-anchor="end">2,000</text>
+        <text x="606" y="224">0</text><text x="606" y="129">0.5</text><text x="606" y="34">1.0</text>
+        <text x="50" y="240">1</text><text x="325" y="240" text-anchor="middle">step</text>
+        <text x="600" y="240" text-anchor="end">11</text>
+      </g>
+      <!-- tokens: y = 220 - t/2000*190 ; x = 50 + (s-1)*55 -->
+      <polyline fill="none" stroke="var(--muted)" stroke-width="2.5"
+        points="50,34.4 105,48.9 160,136.3 215,187.7 270,198.0 325,207.3 380,202.3 435,192.8 490,179.2 545,182.5 600,174.1"/>
+      <!-- reward: y = 220 - r*190 -->
+      <polyline fill="none" stroke="var(--accent)" stroke-width="2.5"
+        points="50,184.3 105,67.8 160,43.5 215,51.1 270,56.0 325,76.6 380,62.3 435,46.3 490,48.4 545,32.9 600,34.0"/>
+      <g font-size="12">
+        <text x="430" y="166" fill="var(--muted)">tokens per completion</text>
+        <text x="440" y="64" fill="var(--accent)">training reward</text>
+      </g>
+    </svg>
+  </figure>
+
+  <p style="margin-top:18px"><strong>What it gave up.</strong> Recall per flag stayed at 1.00 for six of eight flags.
+    The two cross-referencing checks lost recall: split purchases fell from 0.93 to 0.75, and vendor-to-employee
+    account matches fell from 1.00 to 0.69. Those are the next target.</p>
 
   <h2>Run it</h2>
 <pre>git clone https://github.com/ratnapukiran/fraudRL && cd fraudRL
 pip install -e ".[dev]" && pytest
 python -m fraudrl show --seed 7
 python -m fraudrl build --train 2000 --validation 200 --test 300 --out data
-python -m fraudrl baselines --n 1000</pre>
+python -m fraudrl baselines --n 1000
+python -m fraudrl build --task statement --train 1000 --validation 100 --test 200 --out data/statement
+# RL: see the README for the Fireworks Serverless Training command</pre>
 
   <h2>Next</h2>
   <p>The same environment will be registered with <a href="https://github.com/whitecircle/halo">Halo</a> for an async
-    GRPO run during the Halo Competition: multi-turn tool use, where the model fetches history, receipts and vendor
-    records itself, and harder cases.</p>
+    GRPO run during the Halo Competition. Planned changes: multi-turn tool use, where the model fetches history,
+    receipts and vendor records itself; harder statements; and rewards aimed at the cross-referencing checks that
+    the budgeted model still misses.</p>
 
   <footer>fraudRL · <a href="https://github.com/ratnapukiran/fraudRL">source on GitHub</a></footer>
 </main>

@@ -3,6 +3,12 @@
 A verifiable reinforcement-learning environment for **business spend fraud review**, and a small RL
 run that shows a model getting better at it.
 
+**Result:** 35 minutes of GRPO (11 steps, LoRA rank 16) on Muse Glimmer 30B taught it to audit a
+monthly card statement within a 2,048-token budget. Under that budget, held-out F1 went from
+**0.05 to 0.954**. The trained model uses **5.3× fewer tokens** than the base model given no budget
+(686 vs 3,642 per statement) and keeps 96% of its F1 (0.954 vs 0.992).
+[Project page](https://ratnapukiran.github.io/fraudRL/) · [results](#rl-results).
+
 A corporate card or expense transaction arrives with its context: the employee and their approval
 limit, the receipt, the vendor master record, an employee directory with payout accounts, and the
 employee's recent transactions. The model applies a written spend policy and answers with a decision
@@ -86,16 +92,113 @@ Evaluate any OpenAI-compatible endpoint:
 python scripts/eval_openai_compatible.py --data data/test.jsonl --model <model> --limit 100
 ```
 
-## Plan
+## Statement audit (the task used for RL)
 
-1. **Environment, grader, baselines and tests**: done (this commit).
-2. **Base-model evaluation** on the held-out test split: Muse Glimmer 30B via Fireworks Serverless
-   Training's sampler, plus one large model as a ceiling.
-3. **A short RL run**: GRPO with LoRA on Fireworks Serverless Training (Muse Glimmer 30B), with 8
-   completions per prompt and about 30–50 steps. It uses the cookbook's serverless RL loop, with this
-   repository's grader as the reward.
-4. **Before/after evaluation** on the same test split: overall reward, results by difficulty and by
-   flag, how often fraud is approved, and how often clean cases are flagged.
-5. **Competition entry**: the same environment registered with
-   [Halo](https://github.com/whitecircle/halo) for an async GRPO run on a partner model during the
-   competition (Dec 1–10).
+A single transaction turned out to be too easy for a 30B reasoning model: Muse Glimmer 30B scored 0.989
+on hard single-transaction cases even at low reasoning strength. The **statement audit** task
+(`fraudrl/statement.py`) raises the bar:
+
+- **One statement:** a month of an employee's card spend, 8–30 transactions. It comes with
+  prior-period transactions, a vendor master, an employee directory and several approvers.
+- **History is positional:** every rule is applied to every line, and a line's history is everything
+  listed before it. Duplicates and split purchases can therefore sit anywhere on the statement.
+- **Answer and reward:** the model lists every `(txn_id, flag)` finding, and the reward is F1 against
+  the reference findings. Partial credit is natural, which gives GRPO a graded signal.
+- **Decoys:** the same kinds as in the single-transaction task.
+
+```bash
+python -m fraudrl build --task statement --train 1000 --validation 100 --test 200 --out data/statement
+```
+
+Without a token limit, Muse Glimmer 30B still scores 0.992, but it spends **3,642 tokens per
+statement**, nearly all of it hidden reasoning. That cost is what the RL run targets.
+
+## RL results
+
+**Setup.** GRPO on [Fireworks Serverless Training](https://docs.fireworks.ai/fine-tuning/training-api/serverless)
+([`scripts/train_fireworks_serverless.py`](scripts/train_fireworks_serverless.py), adapted from the
+Fireworks cookbook's serverless example):
+
+| Setting | Value |
+|---|---|
+| Model | Muse Glimmer 30B, low reasoning strength |
+| Adapter | LoRA rank 16 |
+| Learning rate | 1e-4 |
+| Sampling | 4 statements × 8 completions per step, temperature 1.0 |
+| Budget | 2,048 tokens; the system prompt states it |
+| Reward | F1 over findings; 0 if the reply is cut off before its JSON |
+| Data | 80 easy/medium training statements; groups whose 8 rewards were all equal were skipped |
+| Result | 11 optimizer steps in 34.5 minutes; cost well under $40 |
+
+**Held-out results on 100 test statements** (all difficulties, temperature 0,
+[`scripts/eval_serverless.py`](scripts/eval_serverless.py)):
+
+| Model | Token budget | F1 | Precision | Recall | Perfect | Cut off | Tokens / statement |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Base | 2,048 | 0.050 | 0.050 | 0.050 | 5% | 95% | 2,037 |
+| **RL-trained** | 2,048 | **0.954** | 0.988 | 0.932 | 76% | 0% | **686** |
+| Base | none | 0.992 | 0.997 | 0.989 | 94% | 0% | 3,642 |
+
+The trained model generalizes to **hard** statements of 22–30 transactions (F1 0.958), which it never
+saw in training.
+
+**During training** (64 held-out statements, evaluated every 5 steps):
+
+| Eval | F1 | Easy | Medium | Hard | Precision | Recall | Cut off |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Base | 0.078 | 0.278 | 0.000 | 0.000 | 0.078 | 0.078 | 92% |
+| Step 5 | 0.588 | 0.643 | 0.557 | 0.573 | 0.548 | 0.721 | 0% |
+| Step 10 | 0.918 | 0.921 | 0.938 | 0.901 | 0.956 | 0.895 | 0% |
+| Step 11 | 0.946 | 0.974 | 0.908 | 0.955 | 0.997 | 0.913 | 0% |
+
+The answer length shows the policy searching for the right amount of reasoning:
+
+| Step | Tokens per completion | Training reward |
+|---:|---:|---:|
+| 1 | 1,954 | 0.19 |
+| 3 | 881 | 0.93 |
+| 6 | 134 | 0.76 |
+| 9 | 430 | 0.90 |
+| 11 | 483 | 0.98 |
+
+By step 6 it had cut reasoning too far and reward dipped. It then recovered to about 480 tokens with
+training reward at 0.98.
+
+**What it gave up.** Recall per flag stays at 1.00 for six of the eight flags. Two flags lose recall:
+
+- `SPLIT_PURCHASE` falls from 0.93 to 0.75: it needs date-window sums across lines.
+- `VENDOR_EMPLOYEE_ACCOUNT` falls from 1.00 to 0.69: it needs cross-referencing the vendor master
+  against the employee directory.
+
+These two flags are the next target, through a longer run, a per-flag reward weight, or a slightly
+larger budget.
+
+**The trained model** is the LoRA adapter `accounts/<account>/models/fraudrl-muse-glimmer-b2048` on
+Fireworks. Raw evaluation files are in [`runs/eval/`](runs/eval), and the training metrics are in
+[`runs/statement_rl/`](runs/statement_rl).
+
+### Reproduce
+
+```bash
+git clone https://github.com/fw-ai-external/cookbook && pip install -e cookbook/training
+export FIREWORKS_API_KEY=...
+python -m fraudrl build --task statement --train 1000 --validation 100 --test 200 --out data/statement
+python -c "import json; rows=[json.loads(l) for l in open('data/statement/train.jsonl')]; \
+open('data/statement/train_easy_medium.jsonl','w').write(''.join(json.dumps(r)+'\n' for r in rows if r['difficulty']!='hard'))"
+python scripts/train_fireworks_serverless.py --run-dir runs/full \
+    --train-data data/statement/train_easy_medium.jsonl --eval-data data/statement/test.jsonl \
+    --max-rows 80 --prompt-groups-per-step 4 --completions-per-prompt 8 --eval-rows 64 \
+    --eval-samples-per-row 1 --evaluation-interval 5 --max-completion-tokens 2048 \
+    --max-seq-len 12288 --budget-hint 2048 --reasoning low
+python scripts/eval_serverless.py --data data/statement/test.jsonl --limit 100 --reasoning low \
+    --budget-hint 2048 --max-tokens 2048 --model-path <final_sampler_snapshot from runs/full/result.json>
+```
+
+## Next
+
+The Halo Competition entry (Dec 1–10) will register this environment with
+[Halo](https://github.com/whitecircle/halo) for async GRPO on a partner model. Planned changes:
+
+- **Multi-turn tool use:** the model fetches receipts, vendor records and history itself.
+- **Harder statements.**
+- **Rewards for the cross-referencing flags** that the budgeted model under-detects.
