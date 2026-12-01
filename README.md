@@ -9,6 +9,15 @@ monthly card statement within a 2,048-token budget. Under that budget, held-out 
 (686 vs 3,642 per statement) and keeps 96% of its F1 (0.954 vs 0.992).
 [Project page](https://ratnapukiran.github.io/fraudRL/) · [results](#rl-results).
 
+**Runs on [Halo](https://github.com/whitecircle/halo):** the audit ships as two Halo async-GRPO
+environments in [`integrations/halo/`](integrations/halo):
+
+- `fraudrl_statement_agent`: multi-turn native tool use over 6 tools.
+- `fraudrl_statement`: the whole statement in one prompt.
+
+They come with train and eval launchers, a dataset builder, CPU tests against Halo's own environment
+classes, and a starting config for Inkling 2 Mini LoRA.
+
 A corporate card or expense transaction arrives with its context: the employee and their approval
 limit, the receipt, the vendor master record, an employee directory with payout accounts, and the
 employee's recent transactions. The model applies a written spend policy and answers with a decision
