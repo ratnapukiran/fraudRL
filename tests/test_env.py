@@ -66,3 +66,20 @@ def test_statement_reference_scores_one_and_shortcuts_low():
     empty = sum(grade_statement('{"findings": []}', r["answer"])["reward"] for r in rows) / len(rows)
     assert empty < 0.15
     assert grade_statement("no json", rows[0]["answer"])["reward"] == 0.0
+
+
+def test_agent_tools_expose_everything_the_solver_needs():
+    from fraudrl.agent import ToolError, call_tool, make_agent_row, rebuild_from_tools
+    from fraudrl.statement import generate_statement, solve_statement
+
+    for seed in range(300):
+        stmt = generate_statement(seed)["statement"]
+        assert solve_statement(rebuild_from_tools(stmt)) == solve_statement(stmt), seed
+    stmt = generate_statement(1)["statement"]
+    with pytest.raises(ToolError):
+        call_tool(stmt, "get_receipts", {"txn_ids": ""})
+    with pytest.raises(ToolError):
+        call_tool(stmt, "delete_everything", {})
+    assert "unknown transaction ID" in call_tool(stmt, "get_receipts", {"txn_ids": "T0000000"})
+    row = make_agent_row(5)
+    assert "transactions" not in row["prompt"] and json.loads(row["statement"])["transactions"]

@@ -194,10 +194,29 @@ python scripts/eval_serverless.py --data data/statement/test.jsonl --limit 100 -
     --budget-hint 2048 --max-tokens 2048 --model-path <final_sampler_snapshot from runs/full/result.json>
 ```
 
+## Agentic statement audit
+
+[`fraudrl/agent.py`](fraudrl/agent.py) turns the statement audit into a multi-turn tool-use task:
+
+- **Starting point:** the model sees only the employee and the statement period.
+- **Tools:** it fetches transactions, receipts, approvals, vendor records, the employee directory and
+  prior-period history.
+- **Grading:** its final findings are graded by the same F1.
+- **Tests:** they check that a model fetching through the tools has every fact the reference solver
+  needs.
+
+[`scripts/eval_agent_openai.py`](scripts/eval_agent_openai.py) runs it against any OpenAI-compatible
+endpoint with tool calling. [`integrations/halo/`](integrations/halo) registers it, with a full-context
+variant, as [Halo](https://github.com/whitecircle/halo) async-GRPO environments.
+
+| Model (Fireworks serverless, 30 test statements) | F1 | Hard | Tokens per episode |
+|---|---:|---:|---:|
+| Inkling 2 Mini | 0.892 | 0.800 | ~10.1k |
+| Nemotron Lightning 3.5 30B-A3B | 0.067 | 0.000 | ~20.5k (rarely finishes its answer) |
+
 ## Next
 
-The Halo Competition entry (Dec 1–10) will register this environment with
-[Halo](https://github.com/whitecircle/halo) for async GRPO on a partner model. Planned changes:
+Planned changes:
 
 - **Multi-turn tool use:** the model fetches receipts, vendor records and history itself.
 - **Harder statements.**
